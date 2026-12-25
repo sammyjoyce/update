@@ -15,7 +15,7 @@ Usage:
 
 Examples:
   install.sh
-  install.sh --version v1.0.0
+  install.sh --version v1.1.0
   install.sh --bin-dir /usr/local/bin
 EOF
 }

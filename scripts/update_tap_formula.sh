@@ -61,18 +61,19 @@ cat > "$README_PATH" <<'EOF'
 
 Homebrew tap for the [update](https://github.com/sammyjoyce/update) CLI.
 
+`update` is retired and gets no more releases. If you have v1.0.0, upgrade or uninstall it.
+
 ## Install
 
 ```bash
-brew tap sammyjoyce/update
-brew install update
+brew install sammyjoyce/update/update
 ```
 
 ## Upgrade
 
 ```bash
 brew update
-brew upgrade update
+brew upgrade sammyjoyce/update/update
 ```
 EOF
 
