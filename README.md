@@ -1,19 +1,43 @@
 # update
 
-`update` is an agent-first macOS CLI for discovering, previewing, and applying app updates.
+**This project is retired.** v1.1.0 is the last release. There will be no more fixes, and this repository is going to be archived.
 
-It scans installed `.app` bundles, tracks them locally, checks multiple update providers, emits machine-readable output by default in non-interactive contexts, and makes mutating actions previewable with `--dry-run`.
+**If you have v1.0.0, move to v1.1.0 or uninstall it.** For apps that announce new versions through a Sparkle feed, `apps update` in v1.0.0 downloaded the file named in the feed and copied it over your installed app. It compared the bundle ID and nothing else. It never checked the code signature or the Sparkle signature, so anyone able to change the feed or the download could have put their own app in place of yours. With `--allow-sudo` it could do this as root. And if copying the new app failed, it could delete the backup of the old one.
+
+v1.1.0 can no longer replace an app itself. That code is gone. What is left:
+
+- It installs updates through Homebrew (`brew`) and the App Store (`mas`), which do their own checks.
+- For Sparkle, GitHub and Electron apps it still tells you that a newer version exists. `apps update` then ends with the status `manual_update_required` and a non-zero exit code, also with `--dry-run`. Install those updates with the app's own updater or from the developer's website.
+- It refuses plans saved by v1.0.0 that contain a `bundle_replace` action, and it refuses `--allow-sudo`.
+
+To move to v1.1.0:
+
+```bash
+brew update && brew upgrade sammyjoyce/update/update
+# or, if you used the install script, run it again
+curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash
+```
+
+To uninstall:
+
+```bash
+brew uninstall update && brew untap sammyjoyce/update
+# or, if you used the install script
+rm ~/.local/bin/update
+# settings and saved state
+rm -r ~/.config/update ~/.local/share/update
+```
 
 ## What it does
 
 - scans installed macOS apps from one or more directories
 - checks for updates across:
-  - Homebrew casks
+  - Homebrew casks (only casks you already installed)
   - Mac App Store
   - Sparkle feeds
-  - GitHub releases
+  - GitHub releases, for apps you list under `manual_sources` in the config file
   - Electron updater metadata
-  - optional curated metadata
+- installs updates from Homebrew and the Mac App Store, and only from those two
 - previews update and adoption plans before execution
 - supports ignore rules and version skips
 - exposes config and command metadata through CLI schema commands
@@ -22,21 +46,19 @@ It scans installed `.app` bundles, tracks them locally, checks multiple update p
 ## Requirements
 
 - macOS 14+
-- Swift 6 toolchain
-- Xcode Command Line Tools or Xcode
+- to build from source, a Swift 6 toolchain from Xcode or the Xcode Command Line Tools
 
-Optional tools unlock specific providers/executors:
+Optional tools:
 
 - `brew` for Homebrew-backed checks, updates, and adoption
-- `mas` for Mac App Store-backed checks and updates
+- `mas` for Mac App Store updates
 
 ## Installation
 
 ### Option 1: Homebrew tap
 
 ```bash
-brew tap sammyjoyce/update
-brew install update
+brew install sammyjoyce/update/update
 ```
 
 ### Option 2: Direct install script
@@ -48,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/inst
 Install a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash -s -- --version v1.0.0
+curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash -s -- --version v1.1.0
 ```
 
 Install to a custom directory:
@@ -60,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/inst
 ### Option 3: Build from source
 
 ```bash
-git clone git@github.com:sammyjoyce/update.git
+git clone https://github.com/sammyjoyce/update.git
 cd update
 swift build -c release
 ```
@@ -182,7 +204,7 @@ path:/Applications/Google Chrome.app
 name:Google Chrome
 ```
 
-For durable automation, prefer `id:` after the first lookup.
+An `id:` is only good until the next scan. Every scan gives all apps new ids and keeps the old records, so after a second scan `name:`, `bundle:` and `path:` can match two records and fail with `ambiguous_selector`. To start clean, delete `~/.local/share/update/state.json` before you scan again. That also deletes your ignores and skips.
 
 ## Output modes
 
@@ -208,31 +230,32 @@ update apps list --fields app_id,name,installed_version,update_state --format js
 
 ## Safety model
 
-The CLI is intentionally conservative.
-
 - use `--dry-run` before mutating commands
 - live app updates and adoption require confirmation unless you pass `--yes`
 - non-interactive mutation without confirmation fails instead of guessing
-- app bundle replacement refuses privileged paths unless `--allow-sudo` is set
-- remote metadata is treated as untrusted text
+- `update` never writes to an app bundle. `brew` and `mas` do that.
+
+`apps update` exits with:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | everything was updated, already up to date or skipped |
+| 1 | at least one app failed or has to be updated by hand, and none was updated |
+| 2 | invalid input, such as a refused plan or `--allow-sudo` |
+| 3 | some apps were updated, others failed or have to be updated by hand |
+| 4 | confirmation was missing |
+
+In v1.0.0 it exited with 0 even when every app failed. With `--dry-run`, "updated" means "would be updated".
 
 ## Release and distribution
 
-This repo ships two automation paths:
-
-- `.github/workflows/ci.yml`
-  - builds and tests on pushes and pull requests
-- `.github/workflows/release.yml`
-  - builds tagged macOS binaries
-  - publishes GitHub Release assets
-  - generates `checksums.txt`
-  - updates the Homebrew tap when `HOMEBREW_TAP_TOKEN` is configured
-
-Release artifacts are packaged as:
+Releases have three files:
 
 - `update-macos-arm64.tar.gz`
 - `update-macos-x86_64.tar.gz`
 - `checksums.txt`
+
+`scripts/package_release.sh` builds the archives. The workflows in `.github/workflows/` no longer run.
 
 ## Examples
 
@@ -296,18 +319,14 @@ Sources/
   UpdateCore/
 Tests/
   UpdateCoreTests/
+  UpdateCLITests/
 ```
 
 - `Sources/update/` contains the CLI entrypoints and command wiring
 - `Sources/UpdateCore/` contains the models, services, coordinators, and provider logic
 - `scripts/` contains packaging, installer, and tap update scripts
 - `Tests/UpdateCoreTests/` contains core regression tests
-
-## Contributing
-
-Issues and pull requests are welcome.
-
-If you change the CLI surface, update examples and schema-related behavior together so the human-facing docs and machine-facing contract stay aligned.
+- `Tests/UpdateCLITests/` runs the built binary against invented apps in a temporary folder
 
 ## Notes
 

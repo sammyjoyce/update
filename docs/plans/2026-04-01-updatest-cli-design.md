@@ -1,5 +1,7 @@
 # Update CLI Design
 
+> Kept as history. `bundle_replace` and `--allow-sudo`, described below, were removed in v1.1.0. The project is retired. See the README.
+
 Date: 2026-04-01
 Status: Approved
 Scope: SwiftPM-only v1 implementation of the `update` CLI contract in `docs/specs/updatist.md`
