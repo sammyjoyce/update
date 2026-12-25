@@ -175,6 +175,7 @@ public actor StateService {
                 existing.bundleId = info.bundleId
                 existing.installedVersion = info.shortVersion ?? info.version
                 existing.path = info.path
+                if existing.trackingState == .missing { existing.trackingState = .active }
                 existing.selectors = buildSelectors(appId: appId, bundleId: info.bundleId, path: info.path)
                 apps[appId] = existing
                 updated += 1
@@ -195,7 +196,7 @@ public actor StateService {
         // Mark apps whose paths no longer exist
         var removed = 0
         for (id, app) in apps {
-            if !scannedPaths.contains(app.path) && app.trackingState != .missing {
+            if !scannedPaths.contains(app.path) && app.trackingState == .active {
                 var updated = app
                 updated.trackingState = .missing
                 apps[id] = updated

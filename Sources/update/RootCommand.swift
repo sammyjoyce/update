@@ -157,6 +157,15 @@ enum CLIPrinter {
         }
     }
 
+    /// Prints the results and ends with the exit code that fits them.
+    static func finishMutation(command: String, plan: MutationPlan, results: [MutationResult], dryRun: Bool, global: GlobalOptions) throws {
+        let envelope = MutationEnvelope(command: command, dryRun: dryRun, plan: try JSONValue.from(plan), results: results)
+        try emitMutation(envelope, global: global)
+        if envelope.summary.status != .success {
+            throw ExitCode(envelope.summary.exitCode.rawValue)
+        }
+    }
+
     private static func plainFields(from value: JSONValue, fields: [String]) -> [String] {
         let selectedFields = fields.isEmpty ? defaultPlainKeys(from: value) : fields
         return selectedFields.map { field in
@@ -362,7 +371,7 @@ struct Apps: AsyncParsableCommand {
                 var warnings: [WarningObject] = []
 
                 if refresh {
-                    warnings.append(.init(code: "uncached_check", message: "Refresh requested. Provider cache bypass is not yet persisted, so each source is queried live."))
+                    warnings.append(.init(code: "uncached_check", message: "There is no provider cache. Every check asks each source again."))
                 }
                 if skipBrewUpdate {
                     warnings.append(.init(code: "ignored_flag", message: "skip_brew_update is reserved for brew index refresh behavior and is not used by the current check path."))
@@ -475,13 +484,13 @@ struct Apps: AsyncParsableCommand {
                 let effectiveNoQuarantine: Bool
 
                 if let input {
-                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsUpdateRequest.self, command: "apps.update", supportedActions: ["brew_upgrade_cask", "mas_upgrade"]) {
+                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsUpdateRequest.self, command: "apps.update") {
                     case .plan(let existingPlan):
                         plan = existingPlan
-                        previewResults = existingPlan.actions.compactMap { action in
-                            guard let appId = action.appId else { return nil }
-                            return MutationResult(appId: appId, selector: "id:\(appId)", status: .planned, message: "Planned update execution.")
+                        let planned = existingPlan.actions.compactMap { action in
+                            action.appId.map { MutationResult(appId: $0, selector: "id:\($0)", status: .planned, message: "Planned update execution.") }
                         }
+                        previewResults = try await planned + resultsForAppsWithoutAction(in: existingPlan, state: state)
                         effectiveDryRun = dryRun
                         effectiveReinstall = reinstall
                         effectiveNoQuarantine = noQuarantine
@@ -495,7 +504,7 @@ struct Apps: AsyncParsableCommand {
                         let requestedSelectors = request.selectors ?? selectors
                         let requestAll = request.all ?? all
                         let apps = try await resolveApps(for: requestedSelectors, all: requestAll, state: state)
-                        let refreshed = try await refreshAppsIfNeeded(apps, providerFilter: providerFilter, config: config, coordinator: coordinator, state: state)
+                        let refreshed = try await checkAgain(apps, providerFilter: providerFilter, config: config, coordinator: coordinator, state: state)
                         (plan, previewResults) = try await buildPlan(for: refreshed, selectors: requestedSelectors, providerFilter: providerFilter, reinstall: effectiveReinstall, state: state)
                     }
                 } else {
@@ -504,12 +513,14 @@ struct Apps: AsyncParsableCommand {
                     effectiveNoQuarantine = noQuarantine
                     let providerFilter = try MutationSupport.parseProvider(provider)
                     let apps = try await resolveApps(for: selectors, all: all, state: state)
-                    let refreshed = try await refreshAppsIfNeeded(apps, providerFilter: providerFilter, config: config, coordinator: coordinator, state: state)
+                    let refreshed = try await checkAgain(apps, providerFilter: providerFilter, config: config, coordinator: coordinator, state: state)
                     (plan, previewResults) = try await buildPlan(for: refreshed, selectors: selectors, providerFilter: providerFilter, reinstall: effectiveReinstall, state: state)
                 }
 
+                try plan.validateActions(supported: ["brew_upgrade_cask", "mas_upgrade"])
+
                 if effectiveDryRun {
-                    try finish(plan: plan, results: previewResults, dryRun: true)
+                    try CLIPrinter.finishMutation(command: "apps.update", plan: plan, results: previewResults, dryRun: true, global: global)
                     return
                 }
 
@@ -544,18 +555,10 @@ struct Apps: AsyncParsableCommand {
                 }
 
                 try await state.save()
-                try finish(plan: plan, results: results, dryRun: false)
+                try CLIPrinter.finishMutation(command: "apps.update", plan: plan, results: results, dryRun: false, global: global)
             } catch let error as UpdateError {
                 CLIPrinter.printError(error, global: global)
                 throw ExitCode(error.exitCode.rawValue)
-            }
-        }
-
-        private func finish(plan: MutationPlan, results: [MutationResult], dryRun: Bool) throws {
-            let envelope = MutationEnvelope(command: "apps.update", dryRun: dryRun, plan: try JSONValue.from(plan), results: results)
-            try CLIPrinter.emitMutation(envelope, global: global)
-            if envelope.summary.status != .success {
-                throw ExitCode(envelope.summary.exitCode.rawValue)
             }
         }
 
@@ -580,25 +583,44 @@ struct Apps: AsyncParsableCommand {
             return try await state.resolveMany(selectors: parsed)
         }
 
-        private func refreshAppsIfNeeded(
+        /// Reads the installed version and asks the providers now. The result is saved, also for a dry run,
+        /// because a replayed plan is compared with it.
+        private func checkAgain(
             _ apps: [AppRecord],
             providerFilter: Provider?,
             config: UpdateConfig,
             coordinator: UpdateCoordinator,
             state: StateService
         ) async throws -> [AppRecord] {
-            var refreshed: [AppRecord] = []
-            for app in apps {
-                let matchingCandidate = MutationSupport.selectedCandidate(for: app, providerFilter: providerFilter)
-                if matchingCandidate == nil {
-                    let outcome = await coordinator.check(app: app, config: config, providerFilter: providerFilter)
-                    refreshed.append(outcome.record)
-                    await state.upsertApp(outcome.record)
+            var checked: [AppRecord] = []
+            for var app in apps {
+                if let info = PlistReader.readAppInfo(atPath: app.path) {
+                    app.installedVersion = info.shortVersion ?? info.version
+                }
+                let outcome = await coordinator.check(app: app, config: config, providerFilter: providerFilter)
+                checked.append(outcome.record)
+                await state.upsertApp(outcome.record)
+            }
+            try await state.save()
+            return checked
+        }
+
+        /// Judges the apps a saved plan has no action for as a direct run would, from the last check.
+        private func resultsForAppsWithoutAction(in plan: MutationPlan, state: StateService) async throws -> [MutationResult] {
+            var results: [MutationResult] = []
+            var apps: [AppRecord] = []
+            for appId in plan.appIdsWithoutAction {
+                if let app = await state.getApp(id: appId) {
+                    apps.append(app)
                 } else {
-                    refreshed.append(app)
+                    results.append(MutationResult(appId: appId, selector: "id:\(appId)", status: .runtime_failed, message: "App record not found."))
                 }
             }
-            return refreshed
+            results += try await buildPlan(for: apps, selectors: [], providerFilter: nil, reinstall: false, state: state).1
+            return results.map { result in
+                guard result.status == .planned else { return result }
+                return MutationResult(appId: result.appId, selector: result.selector, status: .precondition_failed, message: "Not updated. There is an update for this app now, but the plan has no action for it. Create a new plan.")
+            }
         }
 
         private func buildPlan(
@@ -720,13 +742,13 @@ struct Apps: AsyncParsableCommand {
                 let effectiveReinstall: Bool
 
                 if let input {
-                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsAdoptRequest.self, command: "apps.adopt", supportedActions: ["brew_adopt_cask"]) {
+                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsAdoptRequest.self, command: "apps.adopt") {
                     case .plan(let existingPlan):
                         plan = existingPlan
-                        previewResults = existingPlan.actions.compactMap { action in
-                            guard let appId = action.appId else { return nil }
-                            return MutationResult(appId: appId, selector: "id:\(appId)", status: .planned, message: "Planned adoption execution.")
+                        let planned = existingPlan.actions.compactMap { action in
+                            action.appId.map { MutationResult(appId: $0, selector: "id:\($0)", status: .planned, message: "Planned adoption execution.") }
                         }
+                        previewResults = planned + existingPlan.appIdsWithoutAction.map(noCaskToken)
                         effectiveDryRun = dryRun
                         effectiveReinstall = reinstall
                     case .request(let request):
@@ -744,11 +766,10 @@ struct Apps: AsyncParsableCommand {
                     (plan, previewResults) = try await buildPlan(for: apps, selectors: selectors, explicitCask: cask, brewSource: brewSource, config: config)
                 }
 
+                try plan.validateActions(supported: ["brew_adopt_cask"])
+
                 if effectiveDryRun {
-                    try CLIPrinter.emitMutation(
-                        MutationEnvelope(command: "apps.adopt", dryRun: true, plan: try JSONValue.from(plan), results: previewResults),
-                        global: global
-                    )
+                    try CLIPrinter.finishMutation(command: "apps.adopt", plan: plan, results: previewResults, dryRun: true, global: global)
                     return
                 }
 
@@ -777,10 +798,7 @@ struct Apps: AsyncParsableCommand {
                 }
 
                 try await state.save()
-                try CLIPrinter.emitMutation(
-                    MutationEnvelope(command: "apps.adopt", dryRun: false, plan: try JSONValue.from(plan), results: results),
-                    global: global
-                )
+                try CLIPrinter.finishMutation(command: "apps.adopt", plan: plan, results: results, dryRun: false, global: global)
             } catch let error as UpdateError {
                 CLIPrinter.printError(error, global: global)
                 throw ExitCode(error.exitCode.rawValue)
@@ -818,7 +836,7 @@ struct Apps: AsyncParsableCommand {
                     token = try await brewSource.findCaskToken(for: app, config: config)
                 }
                 guard let token else {
-                    results.append(MutationResult(appId: app.appId, selector: app.selectors.canonical, status: .validation_failed, message: "No Homebrew cask token found for adoption."))
+                    results.append(noCaskToken(appId: app.appId))
                     continue
                 }
 
@@ -833,6 +851,10 @@ struct Apps: AsyncParsableCommand {
                 MutationPlan(command: "apps.adopt", dryRun: true, requestedSelectors: requestedSelectors, resolvedAppIds: apps.map(\.appId), preconditions: preconditions, actions: actions),
                 results
             )
+        }
+
+        private func noCaskToken(appId: String) -> MutationResult {
+            MutationResult(appId: appId, selector: "id:\(appId)", status: .validation_failed, message: "No Homebrew cask token found for adoption.")
         }
     }
 }

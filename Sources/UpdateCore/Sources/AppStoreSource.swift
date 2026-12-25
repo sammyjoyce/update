@@ -12,7 +12,7 @@ public actor AppStoreSource: UpdateSource {
         guard let bundleId = app.bundleId else { return [] }
 
         // Query iTunes lookup API
-        guard let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(bundleId)&country=us") else {
+        guard let url = Self.lookupURL(bundleID: bundleId) else {
             return []
         }
 
@@ -59,6 +59,12 @@ public actor AppStoreSource: UpdateSource {
             rejectionReasonCodes: isNewer ? [] : ["not_newer"],
             details: details
         )]
+    }
+
+    static func lookupURL(bundleID: String) -> URL? {
+        var lookup = URLComponents(string: "https://itunes.apple.com/lookup")
+        lookup?.queryItems = [URLQueryItem(name: "bundleId", value: bundleID), URLQueryItem(name: "country", value: "us")]
+        return lookup?.url
     }
 
     public func upgradeApp(trackID: String, config: UpdateConfig) async throws -> ProcessResult {

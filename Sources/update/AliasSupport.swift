@@ -4,7 +4,8 @@ import Foundation
 enum AliasSupport {
     static func run(prefix: [String], passthrough: [String]) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        // arguments[0] is just "update" after a PATH lookup, which would mean a file in the current folder.
+        process.executableURL = Bundle.main.executableURL
         process.arguments = prefix + passthrough
         process.standardInput = FileHandle.standardInput
         process.standardOutput = FileHandle.standardOutput

@@ -24,6 +24,10 @@ public actor ConfigService {
             .appendingPathComponent(".update/config.json")
     }
 
+    /// Settings a project config can't make, because any folder can contain one.
+    /// Two name a program to run, the third turns off the macOS check of downloaded apps.
+    private static let userOnlyKeys = ["brew_path", "mas_path", "brew_no_quarantine"]
+
     // MARK: - Load
 
     public func loadConfig(scope: ConfigScope) throws -> UpdateConfig {
@@ -46,7 +50,7 @@ public actor ConfigService {
         }
 
         // Layer 2: project config
-        if let project = try loadFile(at: projectConfigPath) {
+        if let project = try loadProjectConfig() {
             config = config.merging(with: project)
         }
 
@@ -59,7 +63,7 @@ public actor ConfigService {
     /// Get the effective value and its origin for each key.
     public func effectiveConfigWithOrigins() throws -> [(key: String, value: JSONValue, origin: String)] {
         let user = try loadFile(at: userConfigPath)
-        let project = try loadFile(at: projectConfigPath)
+        let project = try loadProjectConfig()
 
         let effective = try effectiveConfig()
         let effectiveJSON = try JSONValue.from(effective)
@@ -100,6 +104,7 @@ public actor ConfigService {
             )
         }
 
+        try refuseUserOnlyKeys([key], scope: scope)
         let path = scope == .user ? userConfigPath : projectConfigPath
         var config = try loadFile(at: path) ?? UpdateConfig()
         try setConfigKey(&config, key: key, value: value)
@@ -114,9 +119,11 @@ public actor ConfigService {
             )
         }
 
+        let overlay = try JSONCoders.decoder.decode(UpdateConfig.self, from: jsonData)
+        let overlayJSON = try JSONValue.from(overlay)
+        try refuseUserOnlyKeys(Self.userOnlyKeys.filter { overlayJSON[$0] != nil }, scope: scope)
         let path = scope == .user ? userConfigPath : projectConfigPath
         var existing = try loadFile(at: path) ?? UpdateConfig()
-        let overlay = try JSONCoders.decoder.decode(UpdateConfig.self, from: jsonData)
         existing = existing.merging(with: overlay)
         try saveFile(existing, at: path)
     }
@@ -155,6 +162,20 @@ public actor ConfigService {
     }
 
     // MARK: - Private
+
+    private func loadProjectConfig() throws -> UpdateConfig? {
+        guard var config = try loadFile(at: projectConfigPath) else { return nil }
+        for key in Self.userOnlyKeys { try unsetConfigKey(&config, key: key) }
+        return config
+    }
+
+    private func refuseUserOnlyKeys(_ keys: [String], scope: ConfigScope) throws {
+        guard scope == .project, let key = keys.first(where: Self.userOnlyKeys.contains) else { return }
+        throw UpdateError.validation(
+            code: "invalid_scope",
+            message: "'\(key)' has no effect in a project config. Set it with --scope user."
+        )
+    }
 
     private func loadFile(at path: String) throws -> UpdateConfig? {
         let url = URL(fileURLWithPath: path)

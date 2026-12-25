@@ -47,7 +47,7 @@ public actor UpdateExecutor {
             return failure(record: record, status: .validation_failed, message: "Unknown adopt action '\(action.type)'.")
         }
 
-        let token = action.token ?? stringDetail(action, key: "token")
+        let token = action.token ?? action.stringDetail("token")
         guard let token else {
             return failure(record: record, status: .validation_failed, message: "Missing Homebrew cask token for adoption.")
         }
@@ -79,12 +79,13 @@ public actor UpdateExecutor {
         reinstall: Bool,
         noQuarantine: Bool
     ) async -> ExecutionOutcome {
-        let token = action.token ?? stringDetail(action, key: "token")
+        let token = action.token ?? action.stringDetail("token")
         guard let token else {
             return failure(record: record, status: .validation_failed, message: "Missing Homebrew cask token for update.")
         }
 
         do {
+            let before = PlistReader.readAppInfo(atPath: record.path)
             let result = try await brewSource.upgradeCask(
                 token: token,
                 config: config,
@@ -95,7 +96,7 @@ public actor UpdateExecutor {
                 return failure(record: record, status: classifyProcessFailure(result), message: nonEmptyMessage(result.stderr, fallback: "Homebrew upgrade failed."))
             }
 
-            return successUpdate(record: record, action: action, message: "Updated with Homebrew.")
+            return outcome(of: result, tool: "Homebrew", record: record, before: before, reinstall: reinstall)
         } catch let error as UpdateError {
             return failure(record: record, status: map(error: error), message: error.message)
         } catch {
@@ -108,18 +109,19 @@ public actor UpdateExecutor {
         record: AppRecord,
         config: UpdateConfig
     ) async -> ExecutionOutcome {
-        let trackID = stringDetail(action, key: "track_id")
+        let trackID = action.stringDetail("track_id")
         guard let trackID else {
             return failure(record: record, status: .validation_failed, message: "Missing App Store track id for update.")
         }
 
         do {
+            let before = PlistReader.readAppInfo(atPath: record.path)
             let result = try await appStoreSource.upgradeApp(trackID: trackID, config: config)
             guard result.succeeded else {
                 return failure(record: record, status: classifyProcessFailure(result), message: nonEmptyMessage(result.stderr, fallback: "App Store upgrade failed."))
             }
 
-            return successUpdate(record: record, action: action, message: "Updated with the App Store.")
+            return outcome(of: result, tool: "mas", record: record, before: before)
         } catch let error as UpdateError {
             return failure(record: record, status: map(error: error), message: error.message)
         } catch {
@@ -127,19 +129,31 @@ public actor UpdateExecutor {
         }
     }
 
-    private func successUpdate(record: AppRecord, action: PlanAction, message: String) -> ExecutionOutcome {
+    /// brew and mas also exit with 0 when they did nothing, so the app on disk decides.
+    /// Its version is compared with the one before, because a cask can be numbered differently from its app.
+    private func outcome(
+        of result: ProcessResult,
+        tool: String,
+        record: AppRecord,
+        before: AppInfo?,
+        reinstall: Bool = false
+    ) -> ExecutionOutcome {
+        guard let after = PlistReader.readAppInfo(atPath: record.path) else {
+            return failure(record: record, status: .runtime_failed, message: "\(tool) reported success, but there is no app at \(record.path).")
+        }
+        let version = after.shortVersion ?? after.version
+        let changed = before?.shortVersion != after.shortVersion || before?.version != after.version
+        guard changed || reinstall else {
+            let answer = nonEmptyMessage(result.stderr, fallback: nonEmptyMessage(result.stdout, fallback: "nothing"))
+            return failure(record: record, status: .runtime_failed, message: "Not updated. The app is still version \(version ?? "unknown"). \(tool) reported success and said: \(answer)")
+        }
+
         var updated = record
-        let candidateVersion = stringDetail(action, key: "candidate_version") ?? record.selectedCandidate?.availableVersion
-        updated.installedVersion = candidateVersion ?? updated.installedVersion
+        updated.installedVersion = version
         updated.updateState = .up_to_date
         updated.lastCheckedAt = ISO8601DateFormatter().string(from: Date())
-        if let selected = updated.selectedCandidate, let candidateVersion {
-            var newSelected = selected
-            newSelected.availableVersion = candidateVersion
-            updated.selectedCandidate = newSelected
-        }
         return ExecutionOutcome(
-            result: MutationResult(appId: record.appId, selector: record.selectors.canonical, status: .updated, message: message),
+            result: MutationResult(appId: record.appId, selector: record.selectors.canonical, status: .updated, message: reinstall ? "Reinstalled with \(tool)." : "Updated with \(tool)."),
             updatedRecord: updated
         )
     }
@@ -167,16 +181,6 @@ public actor UpdateExecutor {
             return .permission_denied
         }
         return .runtime_failed
-    }
-
-    private func stringDetail(_ action: PlanAction, key: String) -> String? {
-        guard let value = action.details?[key] else { return nil }
-        switch value {
-        case .string(let string): return string
-        case .int(let int): return String(int)
-        case .double(let double): return String(double)
-        default: return nil
-        }
     }
 
     private func nonEmptyMessage(_ message: String, fallback: String) -> String {

@@ -46,6 +46,12 @@ import Testing
     #expect(masked["name"] == nil)
 }
 
+@Test func appStoreLookupKeepsTheBundleIDInItsOwnParameter() throws {
+    let url = try #require(AppStoreSource.lookupURL(bundleID: "com.example.a&country=xx#b"))
+    let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+    #expect(items == [URLQueryItem(name: "bundleId", value: "com.example.a&country=xx#b"), URLQueryItem(name: "country", value: "us")])
+}
+
 private enum MutationSupportLike {
     static func string(_ value: JSONValue?) -> String? {
         guard let value else { return nil }

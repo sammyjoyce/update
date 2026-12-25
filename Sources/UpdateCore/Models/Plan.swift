@@ -28,8 +28,16 @@ public struct MutationPlan: Codable, Sendable {
         self.actions = actions
     }
 
-    /// Refuses the whole plan if it contains an action outside `supported`.
+    /// Refuses the whole plan if it contains an action outside `supported`,
+    /// or a cask name or App Store id that brew or mas would read as an option.
     public func validateActions(supported: Set<String>) throws {
+        let names = actions.flatMap { [$0.token, $0.stringDetail("token"), $0.stringDetail("track_id")] }.compactMap { $0 }
+        if let name = names.first(where: { $0.isEmpty || $0.hasPrefix("-") }) {
+            throw UpdateError.validation(
+                code: "invalid_input",
+                message: "Nothing was changed. '\(name)' can't be the name of a cask or an App Store id."
+            )
+        }
         guard let action = actions.first(where: { !supported.contains($0.type) }) else { return }
         let reason = action.type == "bundle_replace"
             ? "Since 1.1.0, update no longer replaces app bundles itself."
@@ -39,6 +47,11 @@ public struct MutationPlan: Codable, Sendable {
             message: "Plan refused, nothing was changed. It contains the action '\(action.type)'. \(reason)",
             hint: "Remove the action or create a new plan with --dry-run."
         )
+    }
+
+    public var appIdsWithoutAction: [String] {
+        let withAction = Set(actions.compactMap(\.appId))
+        return resolvedAppIds.filter { !withAction.contains($0) }
     }
 }
 
@@ -77,5 +90,14 @@ public struct PlanAction: Codable, Sendable {
         self.appId = appId
         self.token = token
         self.details = details
+    }
+
+    func stringDetail(_ key: String) -> String? {
+        switch details?[key] {
+        case .string(let string): return string
+        case .int(let int): return String(int)
+        case .double(let double): return String(double)
+        default: return nil
+        }
     }
 }
