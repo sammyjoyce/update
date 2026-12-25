@@ -26,9 +26,11 @@ curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/inst
 
 Then check it. `update --version` must say 1.1.0. If it doesn't, `which -a update` shows every copy you have.
 
-### Ignore rules and skips from v1.0.0
+### Start with a clean state file after v1.0.0
 
-v1.0.0 gave every app a new id with each scan, so its ignore rules and skips stopped working after the next scan. v1.1.0 keeps the ids, but it can't match the old ones. Start with a clean state file. **If you skip this, `apps update --all` will also update the apps you ignored.**
+Everyone who used v1.0.0 needs to do this once. v1.0.0 gave every app a new id with each scan, so its ignore rules and skips stopped working after the next scan. v1.1.0 keeps the ids, but it can't match the old ones. **If you skip this, `apps update --all` will also update the apps you ignored**, and after the next scan a `name:` selector fails with `ambiguous_selector`.
+
+The first two commands and the last two are only for people with ignore rules or skips.
 
 ```bash
 update apps list --fields app_id,path,tracking_state --format plain   # ignored_... marks the apps you ignored
@@ -226,7 +228,7 @@ path:/Applications/Google Chrome.app
 name:Google Chrome
 ```
 
-An `id:` belongs to the path of the app and stays the same from scan to scan. If a selector fails with `ambiguous_selector` for an app you have only once, the state file still has records from v1.0.0. See "Ignore rules and skips from v1.0.0" above.
+An `id:` belongs to the path of the app and stays the same from scan to scan. If a selector fails with `ambiguous_selector` for an app you have only once, the state file still has records from v1.0.0. See "Start with a clean state file after v1.0.0" above.
 
 ## Output modes
 
@@ -295,6 +297,18 @@ Releases have three files:
 ```bash
 update apps sources 'name:Google Chrome' --format json
 ```
+
+### Intel Macs
+
+`update` looks for Homebrew in `/opt/homebrew`. Tell it the right place once:
+
+```bash
+update config set brew_path /usr/local/bin/brew
+```
+
+### Apps from Homebrew that are also in the App Store
+
+`update` tries the App Store first, and that can fail. Add `--provider brew`.
 
 ### Ignore update prompts for one app
 
