@@ -1,6 +1,6 @@
 # update
 
-**This project is retired.** v1.1.0 is the last release. There will be no more fixes, and this repository is going to be archived.
+**This project is retired.** v1.1.0 is the last version. It gets no fixes.
 
 **If you have v1.0.0, move to v1.1.0 or uninstall it.** For apps that announce new versions through a Sparkle feed, `apps update` in v1.0.0 downloaded the file named in the feed and copied it over your installed app. It compared the bundle ID and nothing else. It never checked the code signature or the Sparkle signature, so anyone able to change the feed or the download could have put their own app in place of yours. With `--allow-sudo` it could do this as root. And if copying the new app failed, it could delete the backup of the old one.
 
@@ -10,23 +10,45 @@ v1.1.0 can no longer replace an app itself. That code is gone. What is left:
 - For Sparkle, GitHub and Electron apps it still tells you that a newer version exists. `apps update` then ends with the status `manual_update_required` and a non-zero exit code, also with `--dry-run`. Install those updates with the app's own updater or from the developer's website.
 - It refuses plans saved by v1.0.0 that contain a `bundle_replace` action, and it refuses `--allow-sudo`.
 
-To move to v1.1.0:
+### Move to v1.1.0
 
 ```bash
 brew update && brew upgrade sammyjoyce/update/update
-# or, if you used the install script, run it again
-curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash
 ```
 
-To uninstall:
+If you used the install script, run it again. If you gave it a `--bin-dir` the first time, give it the same one now. Otherwise v1.0.0 stays where it was.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash
+# or, with your own folder
+curl -fsSL https://raw.githubusercontent.com/sammyjoyce/update/main/scripts/install.sh | bash -s -- --bin-dir /usr/local/bin
+```
+
+Then check it. `update --version` must say 1.1.0. If it doesn't, `which -a update` shows every copy you have.
+
+### Ignore rules and skips from v1.0.0
+
+v1.0.0 gave every app a new id with each scan, so its ignore rules and skips stopped working after the next scan. v1.1.0 keeps the ids, but it can't match the old ones. Start with a clean state file. **If you skip this, `apps update --all` will also update the apps you ignored.**
+
+```bash
+update apps list --fields app_id,path,tracking_state --format plain   # ignored_... marks the apps you ignored
+update skips list --fields app_id,version --format plain              # the versions you skipped
+rm ~/.local/share/update/state.json
+update scan run
+# again for each app
+update ignores add 'path:/Applications/Example.app' --scope updates
+update skips add 'path:/Applications/Example.app' --version 2.0.0
+```
+
+### Uninstall
 
 ```bash
 brew uninstall update && brew untap sammyjoyce/update
-# or, if you used the install script
-rm ~/.local/bin/update
-# settings and saved state
-rm -r ~/.config/update ~/.local/share/update
 ```
+
+If you used the install script, delete the program it installed. That is `~/.local/bin/update`, or `update` in the folder you gave as `--bin-dir`.
+
+Your settings and the saved state are in `~/.config/update` and `~/.local/share/update`.
 
 ## What it does
 
@@ -204,7 +226,7 @@ path:/Applications/Google Chrome.app
 name:Google Chrome
 ```
 
-An `id:` is only good until the next scan. Every scan gives all apps new ids and keeps the old records, so after a second scan `name:`, `bundle:` and `path:` can match two records and fail with `ambiguous_selector`. To start clean, delete `~/.local/share/update/state.json` before you scan again. That also deletes your ignores and skips.
+An `id:` belongs to the path of the app and stays the same from scan to scan. If a selector fails with `ambiguous_selector` for an app you have only once, the state file still has records from v1.0.0. See "Ignore rules and skips from v1.0.0" above.
 
 ## Output modes
 
@@ -234,18 +256,27 @@ update apps list --fields app_id,name,installed_version,update_state --format js
 - live app updates and adoption require confirmation unless you pass `--yes`
 - non-interactive mutation without confirmation fails instead of guessing
 - `update` never writes to an app bundle. `brew` and `mas` do that.
+- `apps update` checks for updates again each time, also with `--dry-run`, and saves the result
+- an update counts only if the version of the app on disk has changed, or if Homebrew reinstalled it with `--reinstall`
+- a `.update/config.json` in the current folder can't set `brew_path`, `mas_path` or `brew_no_quarantine`, because any folder can contain one
 
-`apps update` exits with:
+Three things that don't work:
+
+- Homebrew has removed `--no-quarantine`, so with current versions every Homebrew update that uses this flag or `brew_no_quarantine` fails.
+- `apps adopt --reinstall` fails too, because Homebrew doesn't allow `--adopt` together with `--force`.
+- Some casks are numbered differently from their app, such as 6.0.11.35001 for an app that calls itself 6.0.11. `update` takes such an app for outdated every time. Homebrew then does nothing, and `apps update` reports a failure with Homebrew's answer.
+
+`apps update` and `apps adopt` exit with:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | everything was updated, already up to date or skipped |
-| 1 | at least one app failed or has to be updated by hand, and none was updated |
+| 0 | everything was updated, adopted, already up to date or skipped |
+| 1 | at least one app failed or has to be updated by hand, and none was updated or adopted |
 | 2 | invalid input, such as a refused plan or `--allow-sudo` |
-| 3 | some apps were updated, others failed or have to be updated by hand |
+| 3 | some apps were updated or adopted, others failed or have to be updated by hand |
 | 4 | confirmation was missing |
 
-In v1.0.0 it exited with 0 even when every app failed. With `--dry-run`, "updated" means "would be updated".
+In v1.0.0 both exited with 0 even when every app failed. With `--dry-run`, "updated" means "would be updated".
 
 ## Release and distribution
 
@@ -331,4 +362,4 @@ Tests/
 ## Notes
 
 - The spec source file under `docs/specs/` is intentionally kept out of git.
-- No license file has been added yet.
+- There is no license file.
