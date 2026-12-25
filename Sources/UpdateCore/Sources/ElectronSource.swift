@@ -42,7 +42,7 @@ public actor ElectronSource: UpdateSource {
 
         return UpdateCandidate(
             provider: .electron,
-            executor: .bundle_replace,
+            executor: .manual,
             discoveredBy: [.electron_hint],
             availableVersion: version,
             requiresSudo: false,

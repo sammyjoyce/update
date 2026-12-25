@@ -90,13 +90,15 @@ public struct ErrorCatalog: Sendable {
         .init(code: "precondition_failed", message: "Plan precondition no longer holds.", category: "runtime"),
         .init(code: "permission_denied", message: "Operation requires elevated privileges.", category: "runtime"),
         .init(code: "tool_missing", message: "Required tool is not installed or not found.", category: "runtime"),
-        .init(code: "download_failed", message: "Failed to download update artifact.", category: "runtime"),
-        .init(code: "validation_failed", message: "Downloaded artifact failed validation.", category: "runtime"),
+        .init(code: "manual_update_required", message: "A newer version exists, but it has to be installed by hand.", category: "runtime"),
+        .init(code: "validation_failed", message: "No update or adoption could be derived for the app.", category: "runtime"),
         .init(code: "runtime_failed", message: "Update execution failed.", category: "runtime"),
         .init(code: "network_error", message: "Network request failed.", category: "runtime"),
         .init(code: "parse_error", message: "Failed to parse response data.", category: "runtime"),
         .init(code: "stale_cache", message: "Using cached provider data past TTL.", category: "warning"),
         .init(code: "unknown_command", message: "Command not found.", category: "validation"),
         .init(code: "conflicting_input", message: "Flags and --input payload disagree.", category: "validation"),
+        .init(code: "unsupported_action", message: "Plan contains an action this command does not run.", category: "validation"),
+        .init(code: "removed_option", message: "Option no longer exists.", category: "validation"),
     ]
 }

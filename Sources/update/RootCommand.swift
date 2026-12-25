@@ -228,7 +228,8 @@ struct UpdateCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "update",
         abstract: "Agent-first macOS app update checker and installer.",
-        version: "1.0.0",
+        discussion: "This project is retired and this is its last release. It installs updates through Homebrew and the App Store only.",
+        version: "1.1.0",
         subcommands: [
             Apps.self,
             Ignores.self,
@@ -432,7 +433,7 @@ struct Apps: AsyncParsableCommand {
     }
 
     struct Update: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Install updates for matching apps.")
+        static let configuration = CommandConfiguration(abstract: "Install Homebrew and App Store updates for matching apps.")
 
         @OptionGroup var global: GlobalOptions
         @Argument(help: "Optional selectors.") var selectors: [String] = []
@@ -441,7 +442,7 @@ struct Apps: AsyncParsableCommand {
         @Flag(name: .long, help: "Confirm execution without prompting.") var yes: Bool = false
         @Flag(name: .long, help: "Force reinstall where supported.") var reinstall: Bool = false
         @Flag(name: .long, help: "Disable quarantine where supported.") var noQuarantine: Bool = false
-        @Flag(name: .long, help: "Permit sudo for privileged bundle replacement.") var allowSudo: Bool = false
+        @Flag(name: .long, help: .hidden) var allowSudo: Bool = false
         @Flag(name: .long, help: "Preview the update plan without executing it.") var dryRun: Bool = false
         @Option(name: .long, help: "Read a raw request or replayable plan from a file path or '-'.") var input: String?
 
@@ -459,6 +460,8 @@ struct Apps: AsyncParsableCommand {
                     message: "apps update accepts either positional flags or --input, not both."
                 )
 
+                try rejectAllowSudo(allowSudo)
+
                 let timeoutSeconds = DurationParser.parseToSeconds(config.resolvedTimeout) ?? 30
                 let coordinator = UpdateCoordinator(timeout: timeoutSeconds)
                 let executor = UpdateExecutor(timeout: timeoutSeconds)
@@ -470,10 +473,9 @@ struct Apps: AsyncParsableCommand {
                 let effectiveDryRun: Bool
                 let effectiveReinstall: Bool
                 let effectiveNoQuarantine: Bool
-                let effectiveAllowSudo: Bool
 
                 if let input {
-                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsUpdateRequest.self, command: "apps.update") {
+                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsUpdateRequest.self, command: "apps.update", supportedActions: ["brew_upgrade_cask", "mas_upgrade"]) {
                     case .plan(let existingPlan):
                         plan = existingPlan
                         previewResults = existingPlan.actions.compactMap { action in
@@ -483,13 +485,12 @@ struct Apps: AsyncParsableCommand {
                         effectiveDryRun = dryRun
                         effectiveReinstall = reinstall
                         effectiveNoQuarantine = noQuarantine
-                        effectiveAllowSudo = allowSudo
                     case .request(let request):
+                        try rejectAllowSudo(request.allowSudo ?? false)
                         let requestDryRun = request.dryRun ?? false
                         effectiveDryRun = dryRun || requestDryRun
                         effectiveReinstall = reinstall || (request.reinstall ?? false)
                         effectiveNoQuarantine = noQuarantine || (request.noQuarantine ?? false)
-                        effectiveAllowSudo = allowSudo || (request.allowSudo ?? false)
                         let providerFilter = try MutationSupport.parseProvider(request.provider ?? provider)
                         let requestedSelectors = request.selectors ?? selectors
                         let requestAll = request.all ?? all
@@ -501,7 +502,6 @@ struct Apps: AsyncParsableCommand {
                     effectiveDryRun = dryRun
                     effectiveReinstall = reinstall
                     effectiveNoQuarantine = noQuarantine
-                    effectiveAllowSudo = allowSudo
                     let providerFilter = try MutationSupport.parseProvider(provider)
                     let apps = try await resolveApps(for: selectors, all: all, state: state)
                     let refreshed = try await refreshAppsIfNeeded(apps, providerFilter: providerFilter, config: config, coordinator: coordinator, state: state)
@@ -509,10 +509,7 @@ struct Apps: AsyncParsableCommand {
                 }
 
                 if effectiveDryRun {
-                    try CLIPrinter.emitMutation(
-                        MutationEnvelope(command: "apps.update", dryRun: true, plan: try JSONValue.from(plan), results: previewResults),
-                        global: global
-                    )
+                    try finish(plan: plan, results: previewResults, dryRun: true)
                     return
                 }
 
@@ -538,8 +535,7 @@ struct Apps: AsyncParsableCommand {
                         record: current,
                         config: config,
                         reinstall: effectiveReinstall,
-                        noQuarantine: effectiveNoQuarantine,
-                        allowSudo: effectiveAllowSudo
+                        noQuarantine: effectiveNoQuarantine
                     )
                     results.append(outcome.result)
                     if let updatedRecord = outcome.updatedRecord {
@@ -548,14 +544,28 @@ struct Apps: AsyncParsableCommand {
                 }
 
                 try await state.save()
-                try CLIPrinter.emitMutation(
-                    MutationEnvelope(command: "apps.update", dryRun: false, plan: try JSONValue.from(plan), results: results),
-                    global: global
-                )
+                try finish(plan: plan, results: results, dryRun: false)
             } catch let error as UpdateError {
                 CLIPrinter.printError(error, global: global)
                 throw ExitCode(error.exitCode.rawValue)
             }
+        }
+
+        private func finish(plan: MutationPlan, results: [MutationResult], dryRun: Bool) throws {
+            let envelope = MutationEnvelope(command: "apps.update", dryRun: dryRun, plan: try JSONValue.from(plan), results: results)
+            try CLIPrinter.emitMutation(envelope, global: global)
+            if envelope.summary.status != .success {
+                throw ExitCode(envelope.summary.exitCode.rawValue)
+            }
+        }
+
+        private func rejectAllowSudo(_ requested: Bool) throws {
+            guard requested else { return }
+            throw UpdateError.validation(
+                code: "removed_option",
+                message: "Nothing was changed. --allow-sudo (allow_sudo in request files) was removed in 1.1.0, because update no longer replaces app bundles itself.",
+                hint: "Run the command again without it."
+            )
         }
 
         private func resolveApps(for selectors: [String], all: Bool, state: StateService) async throws -> [AppRecord] {
@@ -620,6 +630,13 @@ struct Apps: AsyncParsableCommand {
                     continue
                 }
 
+                if candidate.executor == .manual {
+                    let source = candidate.provider.rawValue
+                    let version = Sanitizer.sanitize(candidate.availableVersion, maxLength: 64)
+                    results.append(MutationResult(appId: app.appId, selector: app.selectors.canonical, status: .manual_update_required, message: "Not installed. Version \(version) is available from \(source), but update only installs through Homebrew and the App Store. Use the app's own updater or the developer's website."))
+                    continue
+                }
+
                 guard let action = buildAction(for: app, candidate: candidate) else {
                     results.append(MutationResult(appId: app.appId, selector: app.selectors.canonical, status: .validation_failed, message: "Could not derive an executor action for the selected candidate."))
                     continue
@@ -659,9 +676,8 @@ struct Apps: AsyncParsableCommand {
                 guard let trackID = MutationSupport.stringValue(candidate.details["track_id"]) else { return nil }
                 details["track_id"] = .string(trackID)
                 return PlanAction(type: "mas_upgrade", appId: app.appId, details: details)
-            case .bundle_replace:
-                guard candidate.downloadUrl != nil else { return nil }
-                return PlanAction(type: "bundle_replace", appId: app.appId, details: details)
+            case .manual:
+                return nil
             }
         }
     }
@@ -704,7 +720,7 @@ struct Apps: AsyncParsableCommand {
                 let effectiveReinstall: Bool
 
                 if let input {
-                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsAdoptRequest.self, command: "apps.adopt") {
+                    switch try MutationSupport.decodeRequestOrPlan(path: input, as: AppsAdoptRequest.self, command: "apps.adopt", supportedActions: ["brew_adopt_cask"]) {
                     case .plan(let existingPlan):
                         plan = existingPlan
                         previewResults = existingPlan.actions.compactMap { action in
@@ -1513,7 +1529,7 @@ struct Schema: AsyncParsableCommand {
             "apps.get": descriptor(command: "apps.get", description: "Get one tracked app from persisted state.", positionals: ["selector"], flags: ["--fields"], outputKind: "item", examples: [.init(title: "Get an app", command: "update apps get id:app_123 --format json", mode: "machine")], supportsFields: true),
             "apps.check": descriptor(command: "apps.check", aliases: ["check"], description: "Check for updates and persist provider evidence.", positionals: ["selectors..."], flags: ["--provider", "--include-ignored", "--refresh", "--offline", "--skip-brew-update", "--fields", "--limit"], outputKind: "collection", examples: [.init(title: "Check one app", command: "update apps check name:Firefox --provider brew --format json", mode: "machine")], supportsFields: true, supportsPagination: true),
             "apps.sources": descriptor(command: "apps.sources", aliases: ["sources"], description: "Show provider candidates and selected evidence for one app.", positionals: ["selector"], flags: ["--refresh", "--offline", "--fields"], outputKind: "item", examples: [.init(title: "Show sources", command: "update apps sources id:app_123 --format json", mode: "machine")], supportsFields: true),
-            "apps.update": descriptor(command: "apps.update", aliases: ["update"], description: "Install updates for matching apps.", positionals: ["selectors..."], flags: ["--all", "--provider", "--yes", "--reinstall", "--no-quarantine", "--allow-sudo", "--dry-run", "--input"], inputSchema: .object(["type": .string("object")]), outputKind: "mutation"),
+            "apps.update": descriptor(command: "apps.update", aliases: ["update"], description: "Install Homebrew and App Store updates for matching apps.", positionals: ["selectors..."], flags: ["--all", "--provider", "--yes", "--reinstall", "--no-quarantine", "--dry-run", "--input"], inputSchema: .object(["type": .string("object")]), outputKind: "mutation", errorCodes: ["invalid_input", "runtime_failed", "manual_update_required", "unsupported_action", "removed_option"]),
             "apps.adopt": descriptor(command: "apps.adopt", aliases: ["adopt"], description: "Adopt existing apps into Homebrew cask management.", positionals: ["selectors..."], flags: ["--all", "--cask", "--yes", "--reinstall", "--dry-run", "--input"], inputSchema: .object(["type": .string("object")]), outputKind: "mutation"),
             "ignores.list": descriptor(command: "ignores.list", description: "List ignored apps.", flags: ["--fields", "--limit"], outputKind: "collection", supportsFields: true, supportsPagination: true),
             "ignores.add": descriptor(command: "ignores.add", aliases: ["ignore"], description: "Add apps to the ignore list.", positionals: ["selectors..."], flags: ["--scope", "--reason", "--dry-run", "--input"], inputSchema: .object(["type": .string("object")]), outputKind: "mutation"),

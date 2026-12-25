@@ -27,5 +27,9 @@ let package = Package(
             dependencies: ["UpdateCore"],
             path: "Tests/UpdateCoreTests"
         ),
+        .testTarget(
+            name: "UpdateCLITests",
+            dependencies: ["update"]
+        ),
     ]
 )

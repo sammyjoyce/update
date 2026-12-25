@@ -44,7 +44,7 @@ public actor GitHubSource: UpdateSource {
 
         return [UpdateCandidate(
             provider: .github,
-            executor: rule.executor ?? .bundle_replace,
+            executor: .manual,
             discoveredBy: [.github_release, .manual_mapping],
             availableVersion: version,
             downloadUrl: htmlUrl,

@@ -52,9 +52,10 @@ enum MutationSupport {
         return try Data(contentsOf: URL(fileURLWithPath: path))
     }
 
-    static func decodeRequestOrPlan<T: Decodable>(path: String, as type: T.Type, command: String) throws -> MutationInput<T> {
+    static func decodeRequestOrPlan<T: Decodable>(path: String, as type: T.Type, command: String, supportedActions: Set<String>) throws -> MutationInput<T> {
         let data = try readInputData(path: path)
         if let plan = try? JSONCoders.decoder.decode(MutationPlan.self, from: data), plan.command == command {
+            try plan.validateActions(supported: supportedActions)
             return .plan(plan)
         }
         return .request(try JSONCoders.decoder.decode(T.self, from: data))

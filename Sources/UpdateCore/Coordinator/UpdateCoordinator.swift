@@ -146,7 +146,7 @@ public actor UpdateCoordinator {
         let executorRank: [Executor: Int] = [
             .app_store: 0,
             .brew_cask: 1,
-            .bundle_replace: 2,
+            .manual: 2,
         ]
         return (executorRank[lhs.executor] ?? Int.max) < (executorRank[rhs.executor] ?? Int.max)
     }

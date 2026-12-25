@@ -25,7 +25,7 @@ public actor SparkleSource: UpdateSource {
 
         return [UpdateCandidate(
             provider: .sparkle,
-            executor: .bundle_replace,
+            executor: .manual,
             discoveredBy: [.sparkle_feed],
             availableVersion: latest.version,
             downloadUrl: latest.downloadUrl,

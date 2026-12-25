@@ -12,7 +12,18 @@ public enum Provider: String, Codable, CaseIterable, Sendable {
 public enum Executor: String, Codable, CaseIterable, Sendable {
     case brew_cask
     case app_store
-    case bundle_replace
+    /// The user has to install this one. `update` has no way to do it.
+    case manual
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        // State files written by v1.0.0 contain "bundle_replace", which 1.1.0 removed.
+        guard let executor = name == "bundle_replace" ? .manual : Executor(rawValue: name) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown executor '\(name)'.")
+        }
+        self = executor
+    }
 }
 
 public enum DiscoveryMethod: String, Codable, CaseIterable, Sendable {
@@ -65,7 +76,7 @@ public enum ItemStatus: String, Codable, CaseIterable, Sendable {
     case skipped
     case permission_denied
     case tool_missing
-    case download_failed
+    case manual_update_required
     case validation_failed
     case precondition_failed
     case runtime_failed

@@ -98,11 +98,19 @@ public struct MutationSummary: Codable, Sendable {
         self.returnedCount = returnedCount
     }
 
+    public var exitCode: ExitCode {
+        switch status {
+        case .success: return .success
+        case .partial: return .partialSuccess
+        case .failed: return .runtimeFailure
+        }
+    }
+
     public static func from(results: [MutationResult]) -> MutationSummary {
         let updated = results.filter { [.updated, .adopted, .planned].contains($0.status) }.count
         let unchanged = results.filter { [.up_to_date, .ignored, .skipped].contains($0.status) }.count
         let failed = results.filter {
-            [.permission_denied, .tool_missing, .download_failed,
+            [.permission_denied, .tool_missing, .manual_update_required,
              .validation_failed, .precondition_failed, .runtime_failed].contains($0.status)
         }.count
         let status: SummaryStatus

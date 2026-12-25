@@ -14,24 +14,15 @@ public struct ManualSourceRule: Codable, Sendable {
     public var match: ManualSourceMatch
     public var provider: Provider?
     public var repository: String?
-    public var assetPattern: String?
-    public var executor: Executor?
-    public var teamId: String?
 
     public init(
         match: ManualSourceMatch,
         provider: Provider? = nil,
-        repository: String? = nil,
-        assetPattern: String? = nil,
-        executor: Executor? = nil,
-        teamId: String? = nil
+        repository: String? = nil
     ) {
         self.match = match
         self.provider = provider
         self.repository = repository
-        self.assetPattern = assetPattern
-        self.executor = executor
-        self.teamId = teamId
     }
 }
 
@@ -161,6 +152,6 @@ public struct ConfigKeySpec: Sendable {
         .init(key: "metadata_sync_enabled", type: "bool", defaultValue: "false",
               description: "Opt in to curated metadata lookups"),
         .init(key: "manual_sources", type: "ManualSourceRule[]", defaultValue: "[]",
-              description: "User-defined provider and executor hints"),
+              description: "GitHub repositories to check for new versions"),
     ]
 }

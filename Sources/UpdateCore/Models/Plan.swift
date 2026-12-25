@@ -27,6 +27,19 @@ public struct MutationPlan: Codable, Sendable {
         self.preconditions = preconditions
         self.actions = actions
     }
+
+    /// Refuses the whole plan if it contains an action outside `supported`.
+    public func validateActions(supported: Set<String>) throws {
+        guard let action = actions.first(where: { !supported.contains($0.type) }) else { return }
+        let reason = action.type == "bundle_replace"
+            ? "Since 1.1.0, update no longer replaces app bundles itself."
+            : "\(command) does not know this action."
+        throw UpdateError.validation(
+            code: "unsupported_action",
+            message: "Plan refused, nothing was changed. It contains the action '\(action.type)'. \(reason)",
+            hint: "Remove the action or create a new plan with --dry-run."
+        )
+    }
 }
 
 public struct PlanPrecondition: Codable, Sendable {
